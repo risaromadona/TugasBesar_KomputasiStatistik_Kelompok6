@@ -1,0 +1,615 @@
+---
+title: "Visualisasi Data Produksi Padi dan Iklim di Sumatera Bagian Selatan"
+subtitle: "Komputasi Statistik (SD-2531003) - Pertemuan 4: Visualisasi Data"
+author: "Jona - Sains Data, ITERA"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 5, dpi = 110)
+```
+
+# Pendahuluan
+
+Dataset berisi data **tahunan 1993-2020** produksi padi dan iklim di **Sumatera bagian selatan**, yaitu empat provinsi di sekitar Lampung: **Lampung, Sumatera Selatan, Bengkulu, dan Jambi**. Data diambil dari dataset padi seluruh Sumatera (8 provinsi) lalu disaring ke empat provinsi tersebut, sehingga terdapat 4 x 28 = 112 baris mentah (103 baris setelah pembersihan).
+
+| Variabel | Keterangan |
+|---|---|
+| `Provinsi` | Provinsi (kategorik, 4 level) |
+| `Tahun` | Tahun pengamatan (1993-2020) |
+| `Produksi` | Produksi padi (diasumsikan ton) |
+| `Luas Panen` | Luas panen (diasumsikan hektar) |
+| `Curah hujan` | Curah hujan tahunan (diasumsikan mm) |
+| `Kelembapan` | Kelembapan udara (%) |
+| `Suhu rata-rata` | Suhu rata-rata (derajat Celsius) |
+
+Satuan di atas adalah asumsi karena file tidak menyertakan metadata. Dataset memiliki variabel kategorik (provinsi), waktu (tahun), dan beberapa variabel numerik, sehingga seluruh jenis grafik pada materi dapat dibuat.
+
+# Persiapan
+
+## Paket
+
+```{r paket}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(lattice)
+# MASS dipanggil lewat MASS::kde2d agar tidak bentrok dengan dplyr::select
+```
+
+## Import data dan pemilihan wilayah
+
+Letakkan file `Data_Tanaman_Padi_Sumatera_version_1.csv` di folder yang sama dengan file `.Rmd` ini. Cakupan wilayah diatur oleh vektor `prov_fokus`; ubah vektor ini bila dosen meminta provinsi yang berbeda (misalnya hanya Lampung dan Sumatera Selatan).
+
+```{r import}
+# ---- Parameter wilayah ----
+prov_fokus <- c("Lampung", "Sumatera Selatan", "Bengkulu", "Jambi")
+
+d_mentah <- read.csv("C:/Users/NITRO V15/Downloads/Data_Tanaman_Padi_Sumatera_version_1.csv",
+                     fileEncoding = "UTF-8-BOM", check.names = FALSE)
+nama_asli <- names(d_mentah)      # disimpan untuk menulis ulang file bersih
+names(d_mentah) <- c("provinsi", "tahun", "produksi", "luas_panen",
+                     "curah_hujan", "kelembapan", "suhu")
+
+# Seluruh dataset Sumatera lalu disaring ke provinsi yang dipilih
+c(baris_seluruh_sumatera = nrow(d_mentah),
+  provinsi_seluruh_sumatera = length(unique(d_mentah$provinsi)))
+
+d_raw <- d_mentah %>%
+  filter(provinsi %in% prov_fokus) %>%
+  mutate(provinsi = factor(provinsi, levels = prov_fokus),
+         produktivitas = produksi / luas_panen)      # ton per hektar
+str(d_raw)
+summary(d_raw)
+```
+
+# Pembersihan Data
+
+## Pemeriksaan awal
+
+```{r kualitas}
+data.frame(
+  pemeriksaan = c("Jumlah baris", "Jumlah NA", "Baris duplikat",
+                  "Kombinasi provinsi-tahun duplikat"),
+  hasil = c(nrow(d_raw), sum(is.na(d_raw)), sum(duplicated(d_raw)),
+            sum(duplicated(d_raw[, c("provinsi", "tahun")])))
+)
+table(d_raw$provinsi)
+```
+
+Tidak ada NA maupun duplikat, dan setiap provinsi memiliki 28 tahun data. Masalah ada pada **nilai yang tidak wajar**. Visualisasi berikut memperlihatkan produktivitas (ton/ha) per tahun sebelum pembersihan.
+
+```{r diagnostik}
+ggplot(d_raw, aes(tahun, produktivitas, color = provinsi)) +
+  geom_line() +
+  geom_hline(yintercept = c(1, 6), linetype = "dashed", color = "grey40") +
+  labs(x = "Tahun", y = "Produktivitas (ton/ha)", color = "Provinsi",
+       title = "Produktivitas Sebelum Pembersihan (garis putus-putus = batas 1 dan 6 ton/ha)")
+```
+
+Terlihat dua masalah: lonjakan produktivitas pada 2016-2017 yang terjadi **serentak di keempat provinsi**, dan satu nilai yang sangat rendah (Jambi 2007).
+
+## Aturan pembersihan
+
+```{r ambang, include=FALSE}
+luar_1617 <- d_raw %>% filter(!tahun %in% 2016:2017)
+maks_normal <- max(luar_1617$produktivitas[luar_1617$produktivitas > 1])
+aturan_lama <- sum(d_raw$produktivitas < 1 | d_raw$produktivitas > 8 | d_raw$kelembapan < 60)
+```
+
+1. **Produktivitas di luar 1-6 ton/ha** dibuang. Pada keempat provinsi, di luar 2016-2017 dan satu nilai Jambi 2007, produktivitas tertinggi hanya `r format(round(maks_normal, 2), decimal.mark = ",")` ton/ha, sedangkan pada 2016-2017 nilainya melonjak menjadi 6,6-10,3 ton/ha. Nilai di luar rentang ini tidak mungkin dipastikan berasal dari produksi atau luas panen yang salah, sehingga seluruh barisnya dibuang.
+2. **Kelembapan di bawah 60%** dibuang. Aturan ini dipertahankan dari versi delapan provinsi (satu nilai Sumatera Barat 2011 sebesar 54,2%), dan tidak ada baris keempat provinsi ini yang terkena.
+
+> **Catatan.** Aturan versi delapan provinsi memakai batas atas 8 ton/ha. Pada keempat provinsi ini batas tersebut hanya membuang `r aturan_lama` baris dan menyisakan lima baris 2016-2017 dengan produktivitas 6,6-7,9 ton/ha, padahal lonjakannya sama dan serentak. Karena itu batas atas diturunkan menjadi 6 ton/ha agar seluruh baris 2016-2017 diperlakukan sama.
+
+```{r dibuang}
+dibuang <- d_raw %>%
+  filter(produktivitas < 1 | produktivitas > 6 | kelembapan < 60) %>%
+  mutate(alasan = case_when(kelembapan < 60 ~ "Kelembapan < 60%",
+                            produktivitas < 1 ~ "Produktivitas < 1 ton/ha",
+                            TRUE ~ "Produktivitas > 6 ton/ha")) %>%
+  select(provinsi, tahun, produksi, luas_panen, produktivitas, kelembapan, alasan) %>%
+  arrange(provinsi, tahun)
+dibuang
+
+d <- d_raw %>%
+  filter(!(produktivitas < 1 | produktivitas > 6 | kelembapan < 60))
+
+c(sebelum = nrow(d_raw), dibuang = nrow(dibuang), sesudah = nrow(d))
+table(d$provinsi)
+```
+
+## Menyimpan data bersih
+
+Data hasil pembersihan disimpan dengan nama kolom dan urutan yang sama seperti file aslinya, ditambah satu berkas log baris yang dibuang.
+
+```{r simpan}
+bersih <- d[, c("provinsi", "tahun", "produksi", "luas_panen",
+                "curah_hujan", "kelembapan", "suhu")]
+names(bersih) <- nama_asli
+bersih <- bersih[order(as.character(bersih[[1]]), bersih[[2]]), ]
+write.csv(bersih, "Data_Padi_Sumbagsel_Bersih.csv", row.names = FALSE, fileEncoding = "UTF-8")
+write.csv(mutate(dibuang, produktivitas = round(produktivitas, 2)),
+          "Log_Baris_Dibuang.csv", row.names = FALSE, fileEncoding = "UTF-8")
+```
+
+## Masalah yang tidak dibersihkan
+
+Beberapa pola bersifat **sistematis** (terjadi serentak pada banyak provinsi atau tahun), sehingga lebih mirip perubahan sumber atau metode pencatatan daripada kesalahan acak. Pola ini **tidak dibuang** karena tidak ada dasar untuk menentukan nilai mana yang benar:
+
+- Pada 2001-2003, kelembapan lebih rendah dan suhu lebih tinggi daripada tahun lain (lihat tabel pertama).
+- Curah hujan sangat rendah pada beberapa baris tahun 2006, yaitu Jambi (424,7 mm) dan Lampung (560,3 mm). Nilai tahunan sekecil itu tidak wajar untuk wilayah tropis, tetapi baris produksinya tampak wajar sehingga barisnya dipertahankan (lihat tabel kedua).
+- Produksi 2018 jauh lebih rendah daripada 2015 di keempat provinsi (lihat tabel ketiga). Penurunan serentak ini lebih mirip perubahan metode pencatatan daripada kondisi panen yang sebenarnya.
+
+```{r sistematis}
+d %>%
+  mutate(kelompok = ifelse(tahun %in% 2001:2003, "2001-2003", "Tahun lain")) %>%
+  group_by(kelompok) %>%
+  summarize(n = n(), kelembapan = round(mean(kelembapan), 1),
+            suhu = round(mean(suhu), 2), .groups = "drop")
+
+d %>% arrange(curah_hujan) %>% select(provinsi, tahun, curah_hujan) %>% head(5)
+
+turun18 <- d %>%
+  filter(tahun %in% c(2015, 2018)) %>%
+  select(provinsi, tahun, produksi) %>%
+  pivot_wider(names_from = tahun, values_from = produksi, names_prefix = "y") %>%
+  mutate(perubahan_persen = round((y2018 / y2015 - 1) * 100, 1))
+turun18
+```
+
+## Variabel turunan
+
+- `periode`: 1993-2000, 2001-2010, 2011-2020.
+
+Pada versi delapan provinsi terdapat variabel `wilayah` (Utara, Tengah, Selatan). Variabel itu tidak dipakai lagi karena seluruh provinsi kini berada di bagian selatan, sehingga grafik membandingkan **provinsi** secara langsung.
+
+```{r wrangling}
+d <- d %>%
+  mutate(periode = cut(tahun, breaks = c(1992, 2000, 2010, 2020),
+                       labels = c("1993-2000", "2001-2010", "2011-2020")))
+summary(d$produktivitas)
+```
+
+Seluruh visualisasi berikut memakai data hasil pembersihan (`d`). Karena baris 2016-2017 sudah dibuang, grafik garis diberi nilai `NA` pada tahun yang hilang agar garis terputus dan tidak menyambungkan 2015 langsung ke 2018.
+
+```{r warna}
+warna_prov <- as.character(palette.colors(length(prov_fokus), "Dark 2"))
+lengkap_tahun <- function(df) {    # tambahkan baris NA untuk tahun yang hilang
+  df %>% complete(provinsi, tahun = 1993:2020)
+}
+```
+
+# Visualisasi Data Dasar (Base R)
+
+## plot(): ketujuh tipe plot
+
+Produksi padi Sumatera Selatan per tahun (juta ton). Tahun 2016-2017 kosong karena barisnya dibuang saat pembersihan.
+
+```{r base-plot-type, fig.height=7}
+ss <- merge(data.frame(tahun = 1993:2020),
+            d[d$provinsi == "Sumatera Selatan", ], all.x = TRUE)
+x <- ss$tahun
+y <- ss$produksi / 1e6
+par(mfrow = c(3, 3))
+type <- c("p", "l", "b", "o", "h", "s", "n")
+for (i in type) {
+  plot(x, y, type = i, main = paste("type = ", i),
+       xlab = "Tahun", ylab = "Produksi (juta ton)")
+}
+par(mfrow = c(1, 1))
+```
+
+## plot(): scatterplot
+
+```{r base-scatter}
+plot(d$luas_panen / 1e3, d$produksi / 1e6, pch = 16,
+     col = warna_prov[d$provinsi],
+     xlab = "Luas panen (ribu ha)", ylab = "Produksi (juta ton)",
+     main = "Luas Panen vs Produksi Padi")
+legend("topleft", legend = levels(d$provinsi), col = warna_prov, pch = 16,
+       cex = 0.8, title = "Provinsi")
+```
+
+```{r base-scatter2}
+plot(d$curah_hujan, d$produktivitas, pch = 16, col = warna_prov[d$provinsi],
+     xlab = "Curah hujan (mm)", ylab = "Produktivitas (ton/ha)",
+     main = "Curah Hujan vs Produktivitas")
+legend("topright", legend = levels(d$provinsi), col = warna_prov, pch = 16,
+       cex = 0.8, title = "Provinsi")
+```
+
+## Matriks scatterplot: pairs()
+
+Warna titik menunjukkan provinsi (lihat legenda).
+
+```{r base-pairs, fig.height=6.5}
+pairs(d[, c("produksi", "luas_panen", "curah_hujan", "kelembapan", "suhu")],
+      lower.panel = NULL, pch = 16, col = warna_prov[d$provinsi])
+# Legend diletakkan di area kosong (panel bawah dibuang dengan lower.panel = NULL)
+par(fig = c(0, 1, 0, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0), new = TRUE)
+plot(0, 0, type = "n", bty = "n", xaxt = "n", yaxt = "n")
+legend("bottomleft", legend = levels(d$provinsi), col = warna_prov, pch = 16,
+       title = "Provinsi", bty = "n")
+```
+
+## Boxplot
+
+```{r base-box1}
+boxplot(d$produktivitas, ylab = "Produktivitas (ton/ha)", main = "Boxplot Produktivitas")
+```
+
+Berdasarkan variabel faktor:
+
+```{r base-box2, fig.width=9}
+boxplot(produktivitas ~ provinsi, data = d, col = warna_prov,
+        xlab = "", ylab = "Produktivitas (ton/ha)",
+        main = "Produktivitas menurut Provinsi")
+```
+
+Multiple group (dua faktor):
+
+```{r base-box3, fig.width=9, fig.height=6}
+par(mar = c(10, 4, 3, 1))
+boxplot(produktivitas ~ periode * provinsi, data = d, las = 2, cex.axis = 0.7,
+        col = rep(warna_prov, each = 3), ylab = "Produktivitas (ton/ha)",
+        main = "Produktivitas menurut Provinsi dan Periode")
+par(mar = c(5, 4, 4, 2) + 0.1)
+```
+
+## Barplot
+
+Rata-rata produksi (juta ton) per periode dan provinsi:
+
+```{r base-bar-data}
+mat <- tapply(d$produksi, list(d$periode, d$provinsi), mean) / 1e6
+round(mat, 2)
+```
+
+```{r base-bar1}
+barplot(mat, legend = rownames(mat), col = c("grey", "yellow", "orange"),
+        args.legend = list(x = "topright", cex = 0.8),
+        xlab = "Provinsi", ylab = "Rata-rata produksi (juta ton)",
+        main = "Barplot Bertumpuk")
+```
+
+```{r base-bar2}
+barplot(mat[, "Sumatera Selatan"], border = "steelblue",
+        col = c("grey", "yellow", "orange"),
+        names.arg = LETTERS[1:3], horiz = TRUE,
+        xlab = "Rata-rata produksi (juta ton)",
+        main = "Sumatera Selatan (A=1993-2000, B=2001-2010, C=2011-2020)")
+```
+
+```{r base-bar3}
+barplot(mat, col = c("lightblue", "mistyrose", "lightcyan"),
+        legend = rownames(mat), args.legend = list(x = "topright", cex = 0.8),
+        beside = TRUE,
+        xlab = "Provinsi", ylab = "Rata-rata produksi (juta ton)",
+        main = "Barplot Berdampingan")
+```
+
+## Line plot
+
+Produksi padi Lampung dan Sumatera Selatan per tahun. Tahun yang dibuang diisi `NA` agar garis terputus.
+
+```{r base-line}
+lamp <- merge(data.frame(tahun = 1993:2020), d[d$provinsi == "Lampung", ], all.x = TRUE)
+sums <- merge(data.frame(tahun = 1993:2020), d[d$provinsi == "Sumatera Selatan", ], all.x = TRUE)
+plot(lamp$produksi / 1e6 ~ lamp$tahun, type = "b", lty = 1, col = "blue",
+     ylim = range(lamp$produksi, sums$produksi, na.rm = TRUE) / 1e6,
+     xlab = "Tahun", ylab = "Produksi (juta ton)",
+     main = "Produksi Padi Lampung dan Sumatera Selatan")
+lines(sums$tahun, sums$produksi / 1e6, type = "o", lty = 2, col = "red")
+legend("topleft", legend = c("Lampung", "Sumatera Selatan"),
+       col = c("blue", "red"), lty = 1:2, pch = 1)
+```
+
+## Pie chart
+
+```{r base-pie}
+d20 <- d[d$tahun == 2020, ]
+p <- tapply(d20$produksi, d20$provinsi, sum)
+pie(p, labels = paste0(names(p), " (", round(100 * p / sum(p), 1), "%)"),
+    col = warna_prov, init.angle = -50, border = NA,
+    main = "Kontribusi Produksi Padi Tahun 2020")
+```
+
+## Histogram dan density
+
+```{r base-hist}
+dens <- density(d$produktivitas)
+hist(d$produktivitas, freq = FALSE, col = "orange", breaks = 20,
+     xlab = "Produktivitas (ton/ha)", main = "Histogram dan Density Produktivitas")
+polygon(dens, border = "red")
+```
+
+## Kostumisasi parameter grafik
+
+```{r base-custom}
+par(mar = c(7, 4, 4, 2))
+plot(d$suhu, d$kelembapan, pch = 16, col = warna_prov[d$provinsi],
+     main = "Suhu vs Kelembapan", sub = "Sumber: Data Tanaman Padi Sumatera",
+     xlab = "Suhu rata-rata (derajat C)", ylab = "Kelembapan (%)",
+     font.main = 2, col.main = "darkblue", cex.main = 1.4)
+legend("bottomleft", legend = levels(d$provinsi), col = warna_prov, pch = 16,
+       title = "Provinsi", cex = 0.8)
+abline(v = mean(d$suhu), lty = 2)
+text(mean(d$suhu), min(d$kelembapan), "rata-rata suhu", font = 3, cex = 0.8, pos = 4)
+mtext(paste("Catatan:", nrow(d), "pengamatan provinsi-tahun"), side = 1, line = 5.5, cex = 0.8)
+par(mar = c(5, 4, 4, 2) + 0.1)
+```
+
+# Visualisasi dengan ggplot2
+
+## Scatterplot
+
+```{r gg-scatter1}
+ggplot(d, aes(luas_panen, produksi, color = provinsi)) +
+  geom_point(size = 2) +
+  scale_x_log10(labels = scales::label_comma()) +
+  scale_y_log10(labels = scales::label_comma()) +
+  labs(title = "Luas Panen vs Produksi Padi (skala log)",
+       x = "Luas panen (ha)", y = "Produksi (ton)", color = "Provinsi")
+```
+
+```{r gg-scatter2}
+ggplot(d, aes(curah_hujan, produktivitas, color = provinsi, shape = provinsi)) +
+  geom_point(size = 2, alpha = 0.7) +
+  labs(title = "Curah Hujan vs Produktivitas", x = "Curah hujan (mm)",
+       y = "Produktivitas (ton/ha)", color = "Provinsi", shape = "Provinsi")
+```
+
+## Boxplot
+
+```{r gg-box1}
+ggplot(d, aes("", produktivitas)) + geom_boxplot() +
+  labs(x = NULL, y = "Produktivitas (ton/ha)", title = "Boxplot Produktivitas")
+```
+
+```{r gg-box2}
+ggplot(d, aes(provinsi, produktivitas, color = provinsi)) +
+  geom_boxplot() +
+  stat_summary(fun = mean, geom = "point", color = "red") +
+  labs(x = NULL, y = "Produktivitas (ton/ha)",
+       title = "Produktivitas menurut Provinsi (titik merah = rata-rata)") +
+  theme(legend.position = "none")
+```
+
+Perbandingan dua periode (awal dan akhir) pada tiap provinsi:
+
+```{r gg-box3}
+d %>%
+  filter(periode %in% c("1993-2000", "2011-2020")) %>%
+  ggplot(aes(provinsi, produktivitas, fill = periode)) +
+  geom_boxplot() +
+  labs(x = "Provinsi", y = "Produktivitas (ton/ha)", fill = "Periode",
+       title = "Produktivitas Periode 1993-2000 vs 2011-2020")
+```
+
+```{r gg-box4}
+d %>%
+  filter(provinsi == "Lampung") %>%
+  ggplot(aes(periode, produktivitas)) +
+  geom_boxplot() +
+  labs(x = "Periode", y = "Produktivitas (ton/ha)", title = "Produktivitas Lampung")
+```
+
+## Barplot
+
+```{r gg-bar1}
+d %>%
+  group_by(provinsi) %>%
+  summarize(mean_produksi = mean(produksi) / 1e6) %>%
+  ggplot(aes(reorder(provinsi, -mean_produksi), mean_produksi)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  labs(x = NULL, y = "Rata-rata produksi (juta ton)",
+       title = "Rata-rata Produksi Padi per Provinsi")
+```
+
+```{r gg-bar2}
+d %>%
+  filter(tahun == 1993 | tahun == 2020) %>%
+  mutate(tahun = as.factor(tahun)) %>%
+  group_by(provinsi, tahun) %>%
+  summarize(mean_produksi = mean(produksi) / 1e6, .groups = "drop") %>%
+  ggplot(aes(provinsi, mean_produksi, fill = tahun)) +
+  geom_bar(stat = "identity", position = position_dodge()) +
+  labs(x = NULL, y = "Produksi (juta ton)", fill = "Tahun",
+       title = "Produksi Padi 1993 vs 2020")
+```
+
+## Line plot
+
+```{r gg-line1}
+d %>%
+  lengkap_tahun() %>%
+  ggplot(aes(tahun, produktivitas, color = provinsi, linetype = provinsi)) +
+  geom_line() + geom_point(size = 1) +
+  labs(x = "Tahun", y = "Produktivitas (ton/ha)", color = "Provinsi", linetype = "Provinsi",
+       title = "Produktivitas Padi per Provinsi (celah = tahun yang dibuang)")
+```
+
+```{r gg-line2}
+d %>%
+  lengkap_tahun() %>%
+  ggplot(aes(tahun, produksi / 1e6, color = provinsi)) +
+  geom_line() +
+  labs(x = "Tahun", y = "Produksi (juta ton)", color = "Provinsi",
+       title = "Produksi Padi per Provinsi (celah = tahun yang dibuang)")
+```
+
+## Pie chart
+
+```{r gg-pie}
+d %>%
+  filter(tahun == 2020) %>%
+  group_by(provinsi) %>%
+  summarize(produksi = sum(produksi)) %>%
+  mutate(percent = produksi / sum(produksi) * 100) %>%
+  ggplot(aes(x = "", percent, fill = provinsi)) +
+  geom_bar(stat = "identity", width = 1) +
+  coord_polar("y", start = 0) +
+  theme_void() +
+  labs(fill = "Provinsi", title = "Kontribusi Produksi Padi Tahun 2020")
+```
+
+## Histogram dan density plot
+
+```{r gg-hist1}
+ggplot(d, aes(produktivitas)) + geom_histogram(bins = 20) +
+  labs(x = "Produktivitas (ton/ha)", y = "Frekuensi", title = "Histogram Produktivitas")
+```
+
+```{r gg-hist2}
+ggplot(d, aes(produktivitas, fill = provinsi)) +
+  geom_histogram(bins = 20, color = "black") +
+  labs(x = "Produktivitas (ton/ha)", y = "Frekuensi", fill = "Provinsi",
+       title = "Histogram Produktivitas menurut Provinsi")
+```
+
+```{r gg-dens}
+ggplot(d, aes(produktivitas, fill = provinsi)) +
+  geom_density(alpha = 0.4) +
+  labs(x = "Produktivitas (ton/ha)", y = "Density", fill = "Provinsi",
+       title = "Density Produktivitas menurut Provinsi")
+```
+
+Gabungan histogram dan density:
+
+```{r gg-hist3}
+ggplot(d, aes(produktivitas)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 20, fill = "orange", color = "white") +
+  geom_density(color = "red", linewidth = 1) +
+  labs(x = "Produktivitas (ton/ha)", y = "Density",
+       title = "Histogram dan Density Produktivitas")
+```
+
+## Kostumisasi parameter grafik
+
+```{r gg-custom}
+ggplot(d, aes(suhu, kelembapan, color = provinsi)) +
+  geom_point(size = 2) +
+  labs(title = "Suhu vs Kelembapan", x = "Suhu rata-rata (derajat C)",
+       y = "Kelembapan (%)", color = "Provinsi") +
+  theme(plot.title   = element_text(color = "darkblue", size = 15, face = "bold"),
+        axis.title.x = element_text(color = "grey30", size = 11, face = "italic"),
+        axis.title.y = element_text(color = "grey30", size = 11, face = "italic"),
+        legend.text  = element_text(size = 9))
+```
+
+# Visualisasi Tingkat Lanjut dan 3 Dimensi
+
+## Panel displays: pairs() dengan density pada diagonal
+
+```{r panel, fig.height=6.5}
+panel.d <- function(x, ...) {
+  usr <- par("usr")
+  on.exit(par(usr = usr))
+  par(usr = c(usr[1:2], 0, .5))
+  lines(density(x))
+}
+x <- scale(d[, c("produksi", "luas_panen", "curah_hujan", "kelembapan", "suhu")])
+r <- range(x)
+pairs(x, diag.panel = panel.d, xlim = r, ylim = r, pch = 16, cex = 0.6,
+      col = warna_prov[d$provinsi])
+```
+
+## Star plot
+
+Profil rata-rata tiap provinsi pada lima variabel (diskalakan 0-1).
+
+```{r stars, fig.height=6.5}
+m <- aggregate(cbind(produksi, luas_panen, curah_hujan, kelembapan, suhu) ~ provinsi,
+               data = d, FUN = mean)
+mm <- apply(m[, -1], 2, function(v) (v - min(v)) / (max(v) - min(v)))
+rownames(mm) <- as.character(m$provinsi)
+col_var <- c("#1B9E77", "#D95F02", "#7570B3", "#E7298A", "#E6AB02")
+stars(mm, draw.segments = TRUE, ncol = 2, col.segments = col_var,
+      main = "Profil Rata-rata Provinsi")
+legend("top", legend = c("Produksi", "Luas panen", "Curah hujan", "Kelembapan", "Suhu"),
+       fill = col_var, cex = 0.8, horiz = TRUE, bty = "n")
+```
+
+## Surface plot
+
+Grid dibuat dengan `expand.grid`. Permukaan pertama adalah densitas normal bivariat standar (sesuai materi), dibandingkan dengan estimasi kernel dari data curah hujan dan suhu yang sudah distandarisasi.
+
+```{r surface}
+f <- function(x, y) (1 / (2 * pi)) * exp(-.5 * (x^2 + y^2))
+gx <- gy <- seq(-4, 4, length.out = 50)
+grid <- expand.grid(x = gx, y = gy)
+grid$z <- f(grid$x, grid$y)
+z_norm <- matrix(grid$z, nrow = length(gx))   # baris = x, kolom = y
+
+zs  <- scale(d[, c("curah_hujan", "suhu")])
+kde <- MASS::kde2d(zs[, 1], zs[, 2], n = 50, lims = c(-4, 4, -4, 4))
+
+par(mfrow = c(1, 2), mar = c(1.5, 4.5, 2, 1.5))
+persp(gx, gy, z_norm, theta = 45, phi = 30, expand = 0.6, ltheta = 120,
+      shade = 0.75, ticktype = "detailed", cex.axis = 0.65, cex.lab = 0.8,
+      xlab = "X", ylab = "Y",
+      zlab = "f(x, y)", col = "lightblue", main = "Normal Bivariat Standar")
+persp(kde$x, kde$y, kde$z, theta = 45, phi = 30, expand = 0.6, ltheta = 120,
+      shade = 0.75, ticktype = "detailed", cex.axis = 0.65, cex.lab = 0.8,
+      xlab = "Curah hujan (z)", ylab = "Suhu (z)",
+      zlab = "Density", col = "orange", main = "Estimasi Kernel Data")
+par(mfrow = c(1, 1), mar = c(5, 4, 4, 2) + 0.1)
+```
+
+```{r contour}
+filled.contour(kde$x, kde$y, kde$z, xlab = "Curah hujan (z)", ylab = "Suhu (z)",
+               main = "Kontur Densitas Curah Hujan dan Suhu")
+```
+
+## 3D scatterplot (lattice)
+
+```{r cloud, fig.height=6}
+d$luas_ribu <- d$luas_panen / 1e3
+d$prod_juta <- d$produksi / 1e6
+cloud(prod_juta ~ luas_ribu * curah_hujan, data = d, groups = provinsi,
+      pch = 16, cex = 0.7, scales = list(arrows = FALSE),
+      xlab = "Luas panen (ribu ha)", ylab = "Curah hujan (mm)",
+      zlab = "Produksi\n(juta ton)",
+      screen = list(z = 30, x = -60, y = 0),
+      par.settings = list(layout.widths = list(left.padding = 6, right.padding = 3),
+                          layout.heights = list(bottom.padding = 3)),
+      auto.key = list(title = "Provinsi", columns = 4))
+```
+
+# Ringkasan Temuan
+
+```{r ringkasan, echo=FALSE}
+tot_df <- d %>% filter(tahun %in% c(1993, 2020)) %>% group_by(tahun) %>% summarize(total = sum(produksi))
+t93 <- tot_df$total[tot_df$tahun == 1993]; t20 <- tot_df$total[tot_df$tahun == 2020]
+r_luas <- cor(d$luas_panen, d$produksi)
+r_hujan <- cor(d$curah_hujan, d$produksi)
+r_dalam <- d %>% group_by(provinsi) %>% summarize(r = cor(luas_panen, produksi), .groups = "drop")
+top <- d %>% group_by(provinsi) %>% summarize(m = mean(produksi)) %>% arrange(desc(m))
+s_ek <- d %>% mutate(k = tahun %in% 2001:2003) %>% group_by(k) %>%
+  summarize(l = mean(kelembapan), s = mean(suhu), .groups = "drop")
+fm <- function(x, k = 2) format(round(x, k), decimal.mark = ",")
+kenaikan <- fm((t20 / t93 - 1) * 100, 1)
+```
+
+1. Total produksi padi empat provinsi berubah dari `r fm(t93/1e6)` juta ton (1993) menjadi `r fm(t20/1e6)` juta ton (2020), atau naik `r kenaikan`%. Kedua tahun ini dipilih karena tidak ada barisnya yang dibuang.
+2. Provinsi dengan rata-rata produksi tertinggi adalah **`r top$provinsi[1]`** (`r fm(top$m[1]/1e6)` juta ton), terendah **`r top$provinsi[nrow(top)]`** (`r fm(top$m[nrow(top)]/1e6)` juta ton).
+3. Produksi berkorelasi sangat kuat dengan luas panen (r = `r fm(r_luas)`), tetapi hanya berkorelasi lemah dan negatif dengan curah hujan tahunan (r = `r fm(r_hujan)`). Tanda negatif ini kemungkinan mencerminkan perbedaan antarprovinsi (misalnya Bengkulu dengan curah hujan rata-rata tertinggi justru berproduksi kecil), bukan pengaruh iklim secara langsung. Korelasi tinggi dengan luas panen sebagian besar mencerminkan perbedaan skala antarprovinsi (Lampung dan Sumatera Selatan jauh lebih besar daripada Jambi dan Bengkulu); di dalam tiap provinsi korelasinya berkisar `r fm(min(r_dalam$r))` sampai `r fm(max(r_dalam$r))`. Ini korelasi pada data agregat tahunan dan tidak membuktikan hubungan sebab-akibat.
+4. Tahun 2016-2017 dibuang karena produktivitas melonjak serentak di keempat provinsi (6,6-10,3 ton/ha, jauh di atas kisaran 3-5 ton/ha pada tahun lain). Produksi 2018 kemudian lebih rendah `r fm(-max(turun18$perubahan_persen), 0)`-`r fm(-min(turun18$perubahan_persen), 0)`% daripada 2015 di keempat provinsi. Pola serentak ini patut dicurigai sebagai perubahan sumber atau metode pencatatan, sehingga perbandingan sebelum dan sesudah 2018 perlu diverifikasi ke sumber aslinya.
+5. Pada 2001-2003 rata-rata kelembapan hanya `r fm(s_ek$l[s_ek$k], 1)`% dan suhu `r fm(s_ek$s[s_ek$k])` derajat C, dibandingkan `r fm(s_ek$l[!s_ek$k], 1)`% dan `r fm(s_ek$s[!s_ek$k])` derajat C pada tahun lain. Pola ini juga tidak dikoreksi.
+
+# Keterbatasan
+
+- Satuan variabel tidak tercantum di file dan diasumsikan.
+- Cakupan wilayah adalah empat dari delapan provinsi pada dataset (Lampung, Sumatera Selatan, Bengkulu, Jambi). Kepulauan Bangka Belitung tidak ada dalam dataset.
+- Pembersihan membuang 9 dari 112 baris (seluruh baris 2016-2017 dan Jambi 2007), sehingga panel menjadi tidak seimbang dan grafik garis memiliki celah pada tahun-tahun tersebut.
+- Pola sistematis (kelembapan dan suhu 2001-2003, curah hujan sangat rendah pada 2006, penurunan produksi 2018) tidak dikoreksi.
+- Data berupa panel (provinsi x tahun), sehingga pengamatan pada provinsi yang sama saling bergantung. Grafik ini bersifat deskriptif, bukan inferensial.
+- Dengan hanya empat provinsi, perbandingan antarprovinsi bersifat terbatas dan tidak dapat digeneralisasi ke seluruh Sumatera.
